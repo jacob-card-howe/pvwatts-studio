@@ -61,7 +61,7 @@ The deployment also serves a [Model Context Protocol](https://modelcontextprotoc
 | `search_location` | Geocodes a place into latitude/longitude candidates. |
 | `summarize_news` | Latest headlines from the Solar News feed, filterable by topic, source, text, and age. |
 
-**Bring your own NREL key.** The endpoint is public and stores nothing, and each caller spends their own [free NREL key](https://developer.nlr.gov/signup/)'s quota. Without a key, only news and latitude/longitude estimates work, on the shared `DEMO_KEY`.
+**Bring your own NREL key.** The endpoint is public and stores nothing, and each caller spends their own [free NREL key](https://developer.nlr.gov/signup/)'s quota. Without a key, only news and latitude/longitude estimates work, on the shared `DEMO_KEY`. The server sees your key only to forward it to PVWatts and never stores or logs it. If you're ever worried, regenerate it at developer.nlr.gov ([privacy details](docs/mcp.md#privacy)).
 
 - **Claude (web, desktop, mobile):** open <https://claude.ai/customize/connectors> and choose **Add > Add custom connector**. Enter the URL above and choose **No sign-in**. When Claude says a tool needs a key, paste yours in the chat and it's used for the rest of the conversation. To skip pasting, use `https://jch-pvwatts-studio.pages.dev/mcp?nrel_key=YOUR_KEY` as the connector URL instead.
 - **Claude Code and other clients:** send the key as a header:

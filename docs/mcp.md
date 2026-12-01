@@ -12,7 +12,7 @@ PVWatts Studio serves a [Model Context Protocol](https://modelcontextprotocol.io
 Contents:
 
 - [Tools](#tools)
-- [Your NREL API key](#your-nrel-api-key)
+- [Your NREL API key](#your-nrel-api-key) (and [privacy](#privacy))
 - [Connect from Claude (claude.ai, Desktop, mobile)](#connect-from-claude-claudeai-desktop-mobile)
 - [Connect from Claude Code](#connect-from-claude-code)
 - [Connect from other MCP clients](#connect-from-other-mcp-clients)
@@ -48,6 +48,16 @@ Example prompts once it is connected:
 PVWatts is a free NREL (National Laboratory of the Rockies) service. Get a key at <https://developer.nlr.gov/signup/>; it arrives by email in a minute or so. A key allows 1,000 requests an hour.
 
 Without a key you can still use `summarize_news` and latitude/longitude estimates, which run on the shared `DEMO_KEY`. That key has a very low rate limit, so expect occasional HTTP 429 errors.
+
+### Privacy
+
+The server has to see your key to forward it to PVWatts. It doesn't store or log it, and never includes it in a tool result. Wherever you put it, the key can also show up in other places:
+
+- **Pasted in chat:** in that conversation's history.
+- **In the connector URL (`?nrel_key=`):** in your connector settings, and in the request URLs Cloudflare shows in its live logs.
+- **Header or OAuth:** in your client's config.
+
+An NREL key only grants rate-limited access to public data, with no billing attached. If you think yours has been exposed, regenerate it at <https://developer.nlr.gov/>; the old one stops working right away.
 
 ## Connect from Claude (claude.ai, Desktop, mobile)
 
