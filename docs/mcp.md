@@ -234,13 +234,15 @@ Some consequences of keeping it stateless:
 
 The endpoint is the Pages Function [`functions/_middleware.mjs`](../functions/_middleware.mjs). [`static/_routes.json`](../static/_routes.json) limits it to `/mcp`, `/oauth/*`, and `/.well-known/*`, so static files never invoke the Function. `wrangler pages deploy static` picks up `functions/` automatically, and the GitHub workflow deploys on every push to `main`.
 
-Header keys and keyless use need no configuration. To turn on OAuth sign-in, which Claude on the web, desktop, and mobile requires, set one secret of at least 32 characters on the Pages project:
+Header keys and keyless use need no configuration. OAuth sign-in, which Claude on the web, desktop, and mobile requires, needs a secret of at least 32 characters, `MCP_OAUTH_SECRET`, on the Pages project. **The GitHub deploy workflow takes care of it.** Before publishing, it checks for the secret and, if it's missing, stores a random one. It never replaces an existing secret. This needs `CLOUDFLARE_API_TOKEN` to have *Cloudflare Pages: Edit*, the same permission deploying needs. If it can't, the run shows a warning and still deploys.
+
+If you deploy by hand, set it yourself once:
 
 ```bash
 openssl rand -base64 48 | npx wrangler pages secret put MCP_OAUTH_SECRET --project-name jch-pvwatts-studio
 ```
 
-Or set it in the Cloudflare dashboard: **Workers & Pages >** your project **> Settings > Variables and Secrets > Add** (type *Secret*, Production environment). Secrets apply from the next deployment, so redeploy afterwards, for example by re-running the GitHub workflow.
+Or set it in the Cloudflare dashboard: **Workers & Pages >** your project **> Settings > Variables and Secrets > Add** (type *Secret*, Production environment). Secrets apply from the next deployment, so redeploy afterwards.
 
 Without the secret, the OAuth and discovery routes return 404 and `/mcp` returns tool errors, not 401s. Changing the secret signs every client out; they sign in again on their next request.
 
@@ -266,7 +268,7 @@ node --test tests/test_mcp_server.mjs tests/test_mcp_oauth.mjs
 
 | Symptom | Cause and fix |
 | --- | --- |
-| Claude says it couldn't connect or sign in, and `/.well-known/oauth-authorization-server` returns `OAuth sign-in is not enabled` | `MCP_OAUTH_SECRET` isn't set, or is shorter than 32 characters, on the deployment. Set it and redeploy. |
+| Claude says it couldn't connect or sign in, and `/.well-known/oauth-authorization-server` returns `OAuth sign-in is not enabled` | `MCP_OAUTH_SECRET` isn't on the deployment. Check the deploy run for the "Make sure the MCP OAuth secret exists" warning, or set it by hand and redeploy. |
 | The sign-in page says "NREL rejected this key" | The key was mistyped or deactivated. Copy it again from the NREL email, or generate a new one. |
 | Sign-in fails with "Use Claude's published identity" | Remove the connector and add it again with **Register automatically**. |
 | Tools fail with "This needs your own NREL API key" | You connected with **No sign-in**, or your client sent no key. Reconnect with sign-in, or add the bearer header. |

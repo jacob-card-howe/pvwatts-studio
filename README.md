@@ -71,13 +71,7 @@ The deployment also serves a [Model Context Protocol](https://modelcontextprotoc
     --header "Authorization: Bearer $NREL_API_KEY"
   ```
 
-**Deploy setting:** OAuth sign-in, which hosted Claude needs, is on only when the Pages project has an `MCP_OAUTH_SECRET` secret of at least 32 characters. Set it with:
-
-```bash
-openssl rand -base64 48 | npx wrangler pages secret put MCP_OAUTH_SECRET --project-name jch-pvwatts-studio
-```
-
-Then redeploy. Header keys work without it.
+**Deploy setting:** OAuth sign-in, which hosted Claude needs, uses an `MCP_OAUTH_SECRET` secret on the Pages project. The deploy workflow creates a random one the first time it runs, and never replaces it after that, so there is nothing to set by hand. If you deploy some other way, see [`docs/mcp.md`](docs/mcp.md#deploying-your-own-copy).
 
 The code is in [`mcp/server.mjs`](mcp/server.mjs) (tools and JSON-RPC) and [`mcp/oauth.mjs`](mcp/oauth.mjs) (stateless OAuth), mounted by the Pages Function [`functions/_middleware.mjs`](functions/_middleware.mjs). [`static/_routes.json`](static/_routes.json) keeps static files off the Function. To develop locally:
 

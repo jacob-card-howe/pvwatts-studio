@@ -68,6 +68,28 @@ jobs:
           sed -i "s/__BUILD_ID__/${GITHUB_SHA}/" static/sw.js
           grep -q "const BUILD_ID = '${GITHUB_SHA}';" static/sw.js
 
+      # The MCP server's OAuth sign-in (how claude.ai users hand over their own
+      # NREL key) is only enabled when the Pages project has MCP_OAUTH_SECRET.
+      # Create a random one the first time so nobody has to set it by hand. An
+      # existing secret is never replaced, since changing it signs everyone out.
+      # Runs before publishing because secrets apply from the next deployment.
+      - name: Make sure the MCP OAuth secret exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if ! existing=$(npx --yes wrangler@4.170.0 pages secret list --project-name jch-pvwatts-studio 2>&1); then
+            echo "::warning::Could not list Pages secrets, so MCP OAuth sign-in may be off. Check that CLOUDFLARE_API_TOKEN has Cloudflare Pages: Edit. Output: ${existing}"
+            exit 0
+          fi
+          if grep -q 'MCP_OAUTH_SECRET' <<< "$existing"; then
+            echo "MCP_OAUTH_SECRET already set; leaving it unchanged."
+          else
+            openssl rand -base64 48 | tr -d '\n' | npx --yes wrangler@4.170.0 pages secret put MCP_OAUTH_SECRET --project-name jch-pvwatts-studio
+            echo "Created MCP_OAUTH_SECRET; OAuth sign-in is enabled from this deployment." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Publish static/ to Cloudflare Pages
         id: publish
         uses: cloudflare/wrangler-action@v4
