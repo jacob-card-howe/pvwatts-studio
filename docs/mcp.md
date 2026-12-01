@@ -7,7 +7,7 @@ PVWatts Studio serves a [Model Context Protocol](https://modelcontextprotocol.io
 | **Server URL** | `https://jch-pvwatts-studio.pages.dev/mcp` |
 | **Transport** | Streamable HTTP (stateless JSON-RPC over `POST`; no SSE stream) |
 | **Protocol versions** | `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` |
-| **Auth** | None, OAuth sign-in with your NREL key, or your NREL key as a bearer header |
+| **Your NREL key** | Paste it in the chat when Claude asks, put it in the URL once (`?nrel_key=`), send it as a bearer header, or use the optional OAuth sign-in |
 
 Contents:
 
@@ -51,34 +51,25 @@ Without a key you can still use `summarize_news` and latitude/longitude estimate
 
 ## Connect from Claude (claude.ai, Desktop, mobile)
 
-Hosted Claude can't send custom headers to a connector, so it uses the server's OAuth sign-in. You type your NREL key into a PVWatts Studio page, and Claude receives a token with the key sealed inside it.
+No sign-in. Add the connector, then give Claude your key one of two ways.
 
-### Pro, Max, and Free plans
+### 1. Add the connector
 
-1. Open **Customize > Connectors** (<https://claude.ai/customize/connectors>). Select **Add**, then **Add custom connector**.
-2. Name it `PVWatts Studio`, enter `https://jch-pvwatts-studio.pages.dev/mcp`, and click **Continue**.
-3. Under **Authentication**, choose a sign-in option:
-   - **Sign in when needed** (recommended). News and coordinate estimates work immediately. The first time you ask for something that needs a key, Claude asks you to sign in.
-   - **Sign in now**: you enter your key once, right away.
-   - **No sign-in**: keyless tools only.
-4. Leave the OAuth client on the default (**Use Claude's published identity**). **Register automatically** also works. Click **Add**.
-5. If the connector shows **Connect**, click it. A PVWatts Studio page opens: paste your NREL key and click **Connect**. You are sent back to Claude.
+1. Open **https://claude.ai/customize/connectors**. Click **Add**, then **Add custom connector**. On Team/Enterprise, an owner does this at **https://claude.ai/admin-settings/connectors** (**Add > Custom > Web**).
+2. Name: `PVWatts Studio`. URL: one of the two below.
+3. Under **Authentication**, choose **No sign-in**. Click **Add**.
+4. In a chat, click **+**, open **Plugins** (or **Connectors**), and turn on **PVWatts Studio**.
 
-### Team and Enterprise plans
+### 2. Give it your key
 
-An owner adds it once for the organization:
+Pick one:
 
-1. Go to **Organization settings > Connectors** (<https://claude.ai/admin-settings/connectors>).
-2. Select **Add**, then **Custom**. Choose **Web** if asked for a type.
-3. Enter the name and URL, and choose authentication as above.
+- **Paste it when Claude asks (simplest).** Use the plain URL `https://jch-pvwatts-studio.pages.dev/mcp`. The first time you ask for something that needs a key, the tool tells Claude to ask you for it. Paste your key in the chat and Claude passes it with every call for the rest of that conversation. You paste it again in each new conversation, and the key stays in that chat's history.
+- **Put it in the URL once (no pasting).** Use `https://jch-pvwatts-studio.pages.dev/mcp?nrel_key=YOUR_NREL_KEY` as the connector URL. Every chat then uses your key automatically. Anyone who can see your connector settings can see the key, so don't do this on a shared org connector.
 
-Each member then connects with their own key from **Customize > Connectors**. They find the connector marked custom, click **Connect**, and paste their key. Keys are never shared between members.
+To change the key in the URL, remove the connector and add it again. Connector settings can't be edited after adding.
 
-### Using it in a chat
-
-Click **+** in the message box, open **Connectors**, and turn on **PVWatts Studio** for that conversation. Connectors you add on claude.ai use the same account in Claude Desktop and the mobile apps.
-
-Authentication settings can't be edited after the connector is added. To change them, remove the connector and add it again. To switch to a different NREL key, disconnect and connect again.
+If you'd rather go through a sign-in page, see the optional [OAuth sign-in](#optional-oauth-sign-in) below.
 
 ## Connect from Claude Code
 
@@ -202,15 +193,19 @@ curl -s https://jch-pvwatts-studio.pages.dev/mcp \
 
 ## How authentication works
 
-The server holds no user data. Every request carries the key in one of three ways:
+The server holds no user data. The key arrives with each request, in one of these ways (earlier rows win):
 
 | How the request arrives | Key used for PVWatts |
 | --- | --- |
-| No `Authorization` header | Shared `DEMO_KEY`. Only news and latitude/longitude estimates are allowed |
+| `nrel_api_key` tool argument (the user pasted it in chat) | That key, for that call |
+| No key anywhere | Shared `DEMO_KEY`. Only news and latitude/longitude estimates are allowed; the other tools return an error telling the agent to ask the user for a key |
+| `?nrel_key=<NREL key>` on the connector URL | That key |
 | `Authorization: Bearer <NREL key>` or `X-PVWatts-Api-Key: <NREL key>` | That key, forwarded as is |
 | `Authorization: Bearer pvs.…` (OAuth access token) | The key sealed inside the token |
 
-The OAuth sign-in is a small OAuth 2.1 authorization server in [`mcp/oauth.mjs`](../mcp/oauth.mjs). It has no database:
+### Optional OAuth sign-in
+
+For clients that prefer OAuth (in claude.ai, choose **Sign in now** instead of **No sign-in**), there is a small OAuth 2.1 authorization server in [`mcp/oauth.mjs`](../mcp/oauth.mjs). It has no database:
 
 - The consent page asks for your NREL key and checks it with one PVWatts request.
 - The authorization code, access token (1 hour), and refresh token (1 year, rotated on every use) are your key plus metadata, encrypted with AES-256-GCM. The encryption key is derived from the deployment's `MCP_OAUTH_SECRET`. Each token type is bound in as additional data, so a code can't be used as a token or the other way round.
@@ -218,13 +213,9 @@ The OAuth sign-in is a small OAuth 2.1 authorization server in [`mcp/oauth.mjs`]
 - Clients register with dynamic client registration (RFC 7591), which returns a sealed client ID, or with a client ID metadata document (an `https` `client_id`). All clients are public (`token_endpoint_auth_method: none`). Loopback redirects match on any port, as RFC 8252 requires.
 - Discovery is available at `/.well-known/oauth-protected-resource/mcp` (RFC 9728) and `/.well-known/oauth-authorization-server` (RFC 8414).
 
-The `/mcp` endpoint uses "lazy" sign-in:
+An invalid or expired OAuth token gets an HTTP 401 with `WWW-Authenticate: Bearer … resource_metadata="…"`, so OAuth clients refresh or sign in again. A *missing* key is never a 401: it is a normal tool error telling the agent to ask the user for their key, so clients that connect without sign-in never get pushed into a sign-in flow.
 
-- `initialize`, `tools/list`, and keyless calls succeed without a token.
-- A `tools/call` that needs a key gets an HTTP 401 with `WWW-Authenticate: Bearer … resource_metadata="…"` before any tool runs, which is what prompts the client to sign in.
-- An expired or invalid token gets the same 401, so clients refresh or sign in again.
-
-Some consequences of keeping it stateless:
+Some consequences of keeping the OAuth server stateless:
 
 - **No server-side revocation.** Removing the connector deletes the client's copy of the token. To kill every token everywhere, rotate `MCP_OAUTH_SECRET`. To make one key useless, regenerate it at developer.nlr.gov.
 - **Codes are not single-use.** A code can be redeemed more than once within its 5 minutes, but only by someone holding the PKCE verifier, which never leaves the client.
@@ -234,7 +225,7 @@ Some consequences of keeping it stateless:
 
 The endpoint is the Pages Function [`functions/_middleware.mjs`](../functions/_middleware.mjs). [`static/_routes.json`](../static/_routes.json) limits it to `/mcp`, `/oauth/*`, and `/.well-known/*`, so static files never invoke the Function. `wrangler pages deploy static` picks up `functions/` automatically, and the GitHub workflow deploys on every push to `main`.
 
-Header keys and keyless use need no configuration. OAuth sign-in, which Claude on the web, desktop, and mobile requires, needs a secret of at least 32 characters, `MCP_OAUTH_SECRET`, on the Pages project. **The GitHub deploy workflow takes care of it.** Before publishing, it checks for the secret and, if it's missing, stores a random one. It never replaces an existing secret. This needs `CLOUDFLARE_API_TOKEN` to have *Cloudflare Pages: Edit*, the same permission deploying needs. If it can't, the run shows a warning and still deploys.
+Pasted, URL, and header keys need no configuration. The optional OAuth sign-in needs a secret of at least 32 characters, `MCP_OAUTH_SECRET`, on the Pages project. **The GitHub deploy workflow takes care of it.** Before publishing, it checks for the secret and, if it's missing, stores a random one. It never replaces an existing secret. This needs `CLOUDFLARE_API_TOKEN` to have *Cloudflare Pages: Edit*, the same permission deploying needs. If it can't, the run shows a warning and still deploys.
 
 If you deploy by hand, set it yourself once:
 
@@ -270,8 +261,8 @@ node --test tests/test_mcp_server.mjs tests/test_mcp_oauth.mjs
 | --- | --- |
 | Claude says it couldn't connect or sign in, and `/.well-known/oauth-authorization-server` returns `OAuth sign-in is not enabled` | `MCP_OAUTH_SECRET` isn't on the deployment. Check the deploy run for the "Make sure the MCP OAuth secret exists" warning, or set it by hand and redeploy. |
 | The sign-in page says "NREL rejected this key" | The key was mistyped or deactivated. Copy it again from the NREL email, or generate a new one. |
-| Sign-in fails with "Use Claude's published identity" | Remove the connector and add it again with **Register automatically**. |
-| Tools fail with "This needs your own NREL API key" | You connected with **No sign-in**, or your client sent no key. Reconnect with sign-in, or add the bearer header. |
+| The connector says "Sign-in required" and there's nowhere to sign in | Remove it and add it again with **No sign-in**. Then paste your key in chat, or use the `?nrel_key=` URL. |
+| Claude says a tool needs an NREL key | Paste your key in the chat when asked, or put it in the connector URL as `?nrel_key=`. |
 | HTTP 429 or "rate limit" errors | Without a key you share `DEMO_KEY`'s tiny limit. With a key, you've used your 1,000 requests for the hour. |
 | Everyone was signed out at once | `MCP_OAUTH_SECRET` changed. Sign in again. |
 | Sign-in loops after an installed-app (PWA) visit | Reload the site once, so the updated service worker (which never caches `/oauth/` pages) takes over. |

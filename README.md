@@ -61,17 +61,19 @@ The deployment also serves a [Model Context Protocol](https://modelcontextprotoc
 | `search_location` | Geocodes a place into latitude/longitude candidates. |
 | `summarize_news` | Latest headlines from the Solar News feed, filterable by topic, source, text, and age. |
 
-**Bring your own NREL key.** The endpoint is public and stores nothing, and each caller spends their own [free NREL key](https://developer.nlr.gov/signup/)'s quota. Without a key, only news and latitude/longitude estimates work, on the shared `DEMO_KEY`. There are two ways to supply a key:
+**Bring your own NREL key.** The endpoint is public and stores nothing, and each caller spends their own [free NREL key](https://developer.nlr.gov/signup/)'s quota. Without a key, only news and latitude/longitude estimates work, on the shared `DEMO_KEY`.
 
-- **Claude on the web, desktop, or mobile:** add a custom connector under **Customize > Connectors > Add > Add custom connector** with the URL above. When asked, sign in by pasting your key into the PVWatts Studio page. That OAuth flow seals the key into the token Claude holds.
-- **Claude Code and other clients:** let the client do the same OAuth sign-in, or send the key as a header:
+- **Claude (web, desktop, mobile):** open <https://claude.ai/customize/connectors> and choose **Add > Add custom connector**. Enter the URL above and choose **No sign-in**. When Claude says a tool needs a key, paste yours in the chat and it's used for the rest of the conversation. To skip pasting, use `https://jch-pvwatts-studio.pages.dev/mcp?nrel_key=YOUR_KEY` as the connector URL instead.
+- **Claude Code and other clients:** send the key as a header:
 
   ```bash
   claude mcp add --transport http pvwatts https://jch-pvwatts-studio.pages.dev/mcp \
     --header "Authorization: Bearer $NREL_API_KEY"
   ```
 
-**Deploy setting:** OAuth sign-in, which hosted Claude needs, uses an `MCP_OAUTH_SECRET` secret on the Pages project. The deploy workflow creates a random one the first time it runs, and never replaces it after that, so there is nothing to set by hand. If you deploy some other way, see [`docs/mcp.md`](docs/mcp.md#deploying-your-own-copy).
+An optional OAuth sign-in exists for clients that prefer it; see [`docs/mcp.md`](docs/mcp.md).
+
+**Deploy setting:** the optional OAuth sign-in uses an `MCP_OAUTH_SECRET` secret on the Pages project. The deploy workflow creates a random one the first time it runs, and never replaces it after that, so there is nothing to set by hand. If you deploy some other way, see [`docs/mcp.md`](docs/mcp.md#deploying-your-own-copy).
 
 The code is in [`mcp/server.mjs`](mcp/server.mjs) (tools and JSON-RPC) and [`mcp/oauth.mjs`](mcp/oauth.mjs) (stateless OAuth), mounted by the Pages Function [`functions/_middleware.mjs`](functions/_middleware.mjs). [`static/_routes.json`](static/_routes.json) keeps static files off the Function. To develop locally:
 

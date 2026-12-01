@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { route, callNeedsKey } from '../mcp/server.mjs';
+import { route } from '../mcp/server.mjs';
 import { seal } from '../mcp/oauth.mjs';
 
 const require = createRequire(import.meta.url);
@@ -125,35 +125,21 @@ test('discovery documents describe the resource and the authorization server', a
   assert.equal(asm.client_id_metadata_document_supported, true);
 });
 
-test('keyless use still works, and a call that needs a key gets a 401 that starts sign-in', async () => {
+test('with OAuth on, a call that needs a key still gets a tool error asking for it, never a 401', async () => {
   const h = harness();
   const init = await mcp(h, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } });
   assert.equal(init.status, 200);
-  const list = await mcp(h, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.status, 200);
   const byCoordinates = await mcp(h, estimateByCoordinates);
   assert.equal(byCoordinates.status, 200);
   assert.equal((await byCoordinates.json()).result.isError, undefined);
 
   const before = h.calls.length;
-  const gated = await mcp(h, estimateByName);
-  assert.equal(gated.status, 401);
-  const challenge = gated.headers.get('WWW-Authenticate');
-  assert.match(challenge, /^Bearer error="invalid_token"/);
-  assert.match(challenge, new RegExp(`resource_metadata="${ORIGIN}/\\.well-known/oauth-protected-resource/mcp"`));
-  assert.equal(h.calls.length, before, 'no upstream request before sign-in');
-  assert.equal((await mcp(h, [estimateByCoordinates, estimateByName])).status, 401);
-});
-
-test('callNeedsKey matches the tools that refuse to run on DEMO_KEY', () => {
-  const call = (name, args = {}) => ({ method: 'tools/call', params: { name, arguments: args } });
-  assert.equal(callNeedsKey(call('search_location', { query: 'x' })), true);
-  assert.equal(callNeedsKey(call('compare_orientations', {})), true);
-  assert.equal(callNeedsKey(call('estimate_production', { location: 'Denver' })), true);
-  assert.equal(callNeedsKey(call('estimate_production', { location: 'Denver', latitude: 1, longitude: 2 })), false);
-  assert.equal(callNeedsKey(call('estimate_production', {})), false);
-  assert.equal(callNeedsKey(call('summarize_news')), false);
-  assert.equal(callNeedsKey({ method: 'tools/list' }), false);
+  const needsKey = await mcp(h, estimateByName);
+  assert.equal(needsKey.status, 200);
+  const body = await needsKey.json();
+  assert.equal(body.result.isError, true);
+  assert.match(body.result.content[0].text, /nrel_api_key/);
+  assert.equal(h.calls.length, before, 'no upstream request without a key');
 });
 
 test('the full sign-in issues a token that carries the NREL key to PVWatts', async () => {

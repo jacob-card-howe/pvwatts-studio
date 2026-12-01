@@ -224,7 +224,52 @@ test('without a key, only lat/lon estimates and news are available', async () =>
 test('the key never appears in a tool result or the tool schemas', async () => {
   const { body } = await rpc('tools/call', { name: 'estimate_production', arguments: { latitude: 47, longitude: -122 } }, { headers: KEYED });
   assert.ok(!JSON.stringify(body).includes('abcdefgh12345678'));
-  assert.ok(!JSON.stringify(TOOLS).includes('api_key'));
+  // The only key-shaped field in the schemas is the optional nrel_api_key argument.
+  assert.deepEqual(JSON.stringify(TOOLS).match(/"\w*api_key"/g), ['"nrel_api_key"', '"nrel_api_key"', '"nrel_api_key"']);
+});
+
+test('a user can paste their key in chat: the nrel_api_key argument unlocks the keyed tools', async () => {
+  const upstream = stubUpstream({
+    geocoder: [{ lat: '47.4829', lon: '-122.2171', display_name: 'Renton, WA', type: 'city' }]
+  });
+  const missing = await rpc('tools/call', { name: 'search_location', arguments: { query: 'Renton, WA' } }, { upstream });
+  assert.equal(missing.response.status, 200);
+  assert.equal(missing.body.result.isError, true);
+  assert.match(missing.body.result.content[0].text, /Ask the user.*nrel_api_key/);
+
+  const { body } = await rpc('tools/call', {
+    name: 'estimate_production', arguments: { location: 'Renton, WA', nrel_api_key: 'PastedKey123456' }
+  }, { upstream });
+  assert.equal(body.result.isError, undefined);
+  const pvwatts = upstream.calls.find(call => !call.url.hostname.includes('openstreetmap'));
+  assert.equal(pvwatts.url.searchParams.get('api_key'), 'PastedKey123456');
+  assert.ok(!JSON.stringify(body).includes('PastedKey123456'));
+
+  const compare = await rpc('tools/call', {
+    name: 'compare_orientations', arguments: { latitude: 47, longitude: -122, orientations: [{ tilt: 20, azimuth: 180 }], nrel_api_key: 'PastedKey123456' }
+  });
+  assert.equal(compare.body.result.isError, undefined);
+
+  for (const bad of ['short', 'DEMO_KEY', 'has spaces in it']) {
+    const rejected = await rpc('tools/call', { name: 'search_location', arguments: { query: 'Renton', nrel_api_key: bad } });
+    assert.equal(rejected.body.result.isError, true, bad);
+  }
+});
+
+test('the key can be set once in the connector URL as ?nrel_key=', async () => {
+  const upstream = stubUpstream();
+  const response = await handleRequest(
+    new Request('https://example.test/mcp?nrel_key=UrlKey123456789', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compare_orientations', arguments: { latitude: 47, longitude: -122, orientations: [{ tilt: 20, azimuth: 180 }] } } })
+    }),
+    {},
+    upstream
+  );
+  const body = await response.json();
+  assert.equal(body.result.isError, undefined);
+  assert.equal(upstream.calls[0].url.searchParams.get('api_key'), 'UrlKey123456789');
 });
 
 test('summarize_news lists the newest items first with trimmed excerpts and an overview', async () => {

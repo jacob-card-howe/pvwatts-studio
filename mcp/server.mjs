@@ -13,7 +13,7 @@ import { handleOAuthRequest, isSealedToken, keyFromAccessToken, oauthEnabled, re
 
 const { PVWattsClient, searchLocations, DATASETS } = PVWatts;
 
-export const SERVER_INFO = Object.freeze({ name: 'pvwatts-studio', title: 'PVWatts Studio', version: '1.1.0' });
+export const SERVER_INFO = Object.freeze({ name: 'pvwatts-studio', title: 'PVWatts Studio', version: '1.2.0' });
 export const SUPPORTED_PROTOCOLS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const MAX_ORIENTATIONS = 12;
 const USER_AGENT = 'pvwatts-studio-mcp (+https://jch-pvwatts-studio.pages.dev)';
@@ -22,12 +22,29 @@ const INSTRUCTIONS =
   'Estimate solar PV production with the official PVWatts v8 API. Give a place name or ' +
   'latitude/longitude plus system parameters; every field except the location is optional ' +
   'and defaults to the same values as the web interface. Use compare_orientations to ' +
-  'rank candidate tilt/azimuth pairs, and summarize_news for recent solar headlines. Azimuth is degrees clockwise from true north (180 = south).';
+  'rank candidate tilt/azimuth pairs, and summarize_news for recent solar headlines. Azimuth is degrees clockwise from true north (180 = south). ' +
+  'search_location, compare_orientations, and place-name estimates need the user\'s own free NREL API key: if a tool says a key is ' +
+  'needed, ask the user to paste theirs (sign-up takes a minute at https://developer.nlr.gov/signup/), then pass it as nrel_api_key ' +
+  'on every call for the rest of the conversation. Never repeat the key back to the user.';
+
+// The user's key can arrive as a tool argument, so a chat client can just ask
+// for it: no headers, URLs, or sign-in needed.
+const KEY_PROPERTY = {
+  nrel_api_key: {
+    type: 'string',
+    minLength: 8,
+    maxLength: 128,
+    description:
+      "The user's own NREL API key. Not needed when the connector already supplies one. If a call fails because a key " +
+      'is needed, ask the user for theirs (free at https://developer.nlr.gov/signup/) and pass it here on every later call.'
+  }
+};
 
 const SYSTEM_PROPERTIES = {
+  ...KEY_PROPERTY,
   location: {
     type: 'string',
-    description: 'Place, address, postal code, or "lat, lon". Resolved to the best geocoder match. Ignored when latitude and longitude are given. Requires an NREL API key; without one, pass latitude and longitude.'
+    description: 'Place, address, postal code, or "lat, lon". Resolved to the best geocoder match. Ignored when latitude and longitude are given. Needs the user\'s NREL API key; without one, pass latitude and longitude.'
   },
   latitude: { type: 'number', minimum: -90, maximum: 90 },
   longitude: { type: 'number', minimum: -180, maximum: 180 },
@@ -77,10 +94,10 @@ export const TOOLS = Object.freeze([
   {
     name: 'search_location',
     title: 'Search locations',
-    description: 'Geocode a place, address, or postal code into up to five latitude/longitude candidates. Requires signing in with an NREL API key.',
+    description: 'Geocode a place, address, or postal code into up to five latitude/longitude candidates. Needs the user\'s NREL API key.',
     inputSchema: {
       type: 'object',
-      properties: { query: { type: 'string', minLength: 2, maxLength: 200 } },
+      properties: { query: { type: 'string', minLength: 2, maxLength: 200 }, ...KEY_PROPERTY },
       required: ['query'],
       additionalProperties: false
     },
@@ -108,7 +125,7 @@ export const TOOLS = Object.freeze([
     title: 'Compare orientations',
     description:
       `Run PVWatts once per candidate tilt/azimuth pair (up to ${MAX_ORIENTATIONS}, one API request each) ` +
-      'and rank them by annual AC energy. Shares all other system parameters. Requires signing in with an NREL API key.',
+      'and rank them by annual AC energy. Shares all other system parameters. Needs the user\'s NREL API key.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,21 +163,9 @@ export const TOOLS = Object.freeze([
 class ToolError extends Error {}
 
 const KEY_REQUIRED =
-  'This needs your own NREL API key (free at https://developer.nlr.gov/signup/). ' +
-  'Sign in to the connector with it, or send it as the bearer token: Authorization: Bearer <key>.';
-
-/** Whether a tools/call can only run with the caller's own key. */
-export function callNeedsKey(message) {
-  if (!message || typeof message !== 'object' || message.method !== 'tools/call') return false;
-  const name = message.params?.name;
-  const args = message.params?.arguments || {};
-  if (name === 'search_location' || name === 'compare_orientations') return true;
-  if (name === 'estimate_production') {
-    const hasCoordinates = args.latitude !== undefined && args.latitude !== null && args.longitude !== undefined && args.longitude !== null;
-    return !hasCoordinates && typeof args.location === 'string' && args.location.trim() !== '';
-  }
-  return false;
-}
+  "This needs the user's own NREL API key. Ask the user to paste their key (free, about a minute to get at " +
+  'https://developer.nlr.gov/signup/), then call again with it as nrel_api_key, and keep passing it on later calls. ' +
+  'Alternatively the connector URL can carry it once: https://jch-pvwatts-studio.pages.dev/mcp?nrel_key=<key>.';
 
 function requireKey(context, what) {
   if (!context.authenticated) throw new ToolError(`${what} ${KEY_REQUIRED}`);
@@ -400,8 +405,17 @@ async function callTool(params, context) {
       (sinceDays !== undefined && !(typeof sinceDays === 'number' && sinceDays > 0 && sinceDays <= 365) && 'since_days must be a number greater than 0 and at most 365');
     if (problem) return { result: toolResult({ error: problem }, true) };
   }
+  const { nrel_api_key: argumentKey, ...toolArgs } = args;
+  let callContext = context;
+  if (argumentKey !== undefined && argumentKey !== null && String(argumentKey).trim() !== '') {
+    const key = String(argumentKey).trim();
+    if (!API_KEY_PATTERN.test(key) || key === 'DEMO_KEY') {
+      return { result: toolResult({ error: 'nrel_api_key does not look like an NREL key (8 to 128 letters, digits, dashes, or underscores). Ask the user to copy it again.' }, true) };
+    }
+    callContext = { ...context, apiKey: key, authenticated: true };
+  }
   try {
-    return { result: toolResult(await runTool(tool.name, args, context)) };
+    return { result: toolResult(await runTool(tool.name, toolArgs, callContext)) };
   } catch (error) {
     // Validation and upstream failures are tool errors so the agent can retry.
     return { result: toolResult({ error: error.message, ...(error.code ? { code: error.code } : {}) }, true) };
@@ -470,13 +484,16 @@ function json(body, status = 200, extra = {}) {
 const API_KEY_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 
 /**
- * The caller's NREL key, from `Authorization: Bearer <key or access token>` or
- * `X-PVWatts-Api-Key`. Returns { key: null } when there is none (or the shared
+ * The caller's NREL key, from `Authorization: Bearer <key or access token>`,
+ * `X-PVWatts-Api-Key`, or the connector URL's `?nrel_key=`. A tool's
+ * `nrel_api_key` argument overrides it for that call. Returns { key: null } when there is none (or the shared
  * DEMO_KEY), and { problem } when a key or token was sent but is unusable.
  */
 async function callerKey(request, env, now) {
   const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.get('Authorization') || '');
-  const key = (bearer ? bearer[1] : request.headers.get('X-PVWatts-Api-Key') || '').trim();
+  // Clients that can't send headers (claude.ai with "No sign-in") can put the key in the connector URL.
+  const fromUrl = new URL(request.url).searchParams.get('nrel_key');
+  const key = (bearer ? bearer[1] : request.headers.get('X-PVWatts-Api-Key') || fromUrl || '').trim();
   if (!key || key === 'DEMO_KEY') return { key: null };
   if (bearer && isSealedToken(key)) {
     // An access token from the OAuth sign-in carries the key sealed inside it.
@@ -526,13 +543,6 @@ export async function handleRequest(request, env = {}, { fetchImpl = fetch, clie
   const newsRequest = new Request(new URL('/news.json', request.url));
   const loadNews = () => (env.ASSETS ? env.ASSETS.fetch(newsRequest) : fetchImpl(newsRequest.url));
   const context = { fetchImpl, client, now, loadNews, apiKey, authenticated: apiKey !== null };
-
-  // Lazy sign-in: connecting, listing tools, and keyless calls work without
-  // auth. A call that needs a key gets a 401 *before* any tool runs, because a
-  // tool error inside a 200 would never prompt the client to sign in.
-  if (apiKey === null && oauthEnabled(env) && (Array.isArray(body) ? body : [body]).some(callNeedsKey)) {
-    return unauthorized(request, env, 'Sign in with your NREL API key to use this tool.');
-  }
 
   if (Array.isArray(body)) {
     if (!body.length) return json(rpcError(null, -32600, 'Invalid request'), 400);
