@@ -30,8 +30,8 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Test the PVWatts browser client, the orientation model, the datasheet reader, the news aggregator, and the MCP server
-        run: node --test tests/test_pvwatts_client.mjs tests/test_orientation_model.mjs tests/test_magnetic_declination.mjs tests/test_datasheet_parser.mjs tests/test_news_fetcher.mjs tests/test_mcp_server.mjs
+      - name: Test the PVWatts browser client, the orientation model, the datasheet reader, the news aggregator, and the MCP server with its OAuth sign-in
+        run: node --test tests/test_pvwatts_client.mjs tests/test_orientation_model.mjs tests/test_magnetic_declination.mjs tests/test_datasheet_parser.mjs tests/test_news_fetcher.mjs tests/test_mcp_server.mjs tests/test_mcp_oauth.mjs
 
       - uses: actions/setup-python@v7
         with:

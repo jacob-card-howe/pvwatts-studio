@@ -32,7 +32,7 @@ The public `DEMO_KEY` is used when no key is entered, but its low rate limit can
 
 ## Deploying to Cloudflare Pages
 
-`static/` is the complete site. There is no build step and the site itself has no server-side code (the optional [MCP endpoint](#mcp-server-for-agents) is the one Pages Function), so it fits comfortably in the Cloudflare Pages free tier.
+`static/` is the complete site. There is no build step and the site itself has no server-side code (the optional [MCP endpoint](#mcp-server-for-agents) and its sign-in are the one Pages Function), so it fits comfortably in the Cloudflare Pages free tier.
 
 ```bash
 npx wrangler pages deploy static --project-name pvwatts-studio
@@ -50,46 +50,39 @@ The deploy workflow stamps the commit SHA into `sw.js` before publishing, so eac
 
 ## MCP server for agents
 
-The deployment also serves a [Model Context Protocol](https://modelcontextprotocol.io) endpoint at `/mcp` (<https://jch-pvwatts-studio.pages.dev/mcp>), so an agent can send system parameters and get PVWatts results back without anyone typing into the web form. It is a stateless Streamable HTTP server (JSON-RPC over `POST`) in [`mcp/server.mjs`](mcp/server.mjs), mounted by the Pages Function [`functions/mcp.mjs`](functions/mcp.mjs). It reuses [`static/pvwatts_client.js`](static/pvwatts_client.js), so agents get the same validation and defaults as the browser. The `static/` site is unchanged, and `wrangler pages deploy static` picks up `functions/` automatically.
+The deployment also serves a [Model Context Protocol](https://modelcontextprotocol.io) endpoint at **`https://jch-pvwatts-studio.pages.dev/mcp`**. Claude and other agents can use it to run PVWatts estimates, compare orientations, and read the solar news feed. It reuses [`static/pvwatts_client.js`](static/pvwatts_client.js), so agents get the same validation and defaults as the browser.
+
+**Full setup guide: [`docs/mcp.md`](docs/mcp.md)**, covering claude.ai, Claude Desktop and mobile, Claude Code, VS Code, Cursor, stdio-only clients, SDKs, auth internals, self-hosting, and troubleshooting.
 
 | Tool | What it does |
 | --- | --- |
-| `search_location` | Geocodes a place, address, or postal code into up to five latitude/longitude candidates. |
-| `estimate_production` | One PVWatts v8 simulation: annual and monthly AC/DC energy, solar resource, capacity factor, kWh/kW, and the weather station. Takes `latitude`/`longitude` or (with a key) a `location` string, plus any of the system inputs (`system_capacity_kw`, `tilt`, `azimuth`, `array_type`, `module_type`, `losses`, `dc_ac_ratio`, `inverter_efficiency`, `ground_coverage_ratio`, `albedo`, `bifaciality`, `monthly_irradiance_losses`, `dataset`). |
-| `compare_orientations` | Runs up to 12 candidate tilt/azimuth pairs (one API request each) and ranks them by annual energy. |
-| `summarize_news` | Lists the latest headlines from the aggregated Solar News feed (`news.json`), newest first, with publisher, topic, publish time, link, and the publisher's own excerpt, plus per-topic and per-source counts. Filter with `category`, `source`, `query`, `since_days`, and `limit` (default 10, up to 30). No PVWatts request or key is used. The excerpts are not generated summaries, and the feed is rebuilt on the deploy schedule, so the result reports its age. |
+| `estimate_production` | One PVWatts v8 simulation (annual and monthly energy, capacity factor, kWh/kW, weather station) for a place name or latitude/longitude, with any of the web app's system inputs. |
+| `compare_orientations` | Ranks up to 12 tilt/azimuth candidates by annual energy. |
+| `search_location` | Geocodes a place into latitude/longitude candidates. |
+| `summarize_news` | Latest headlines from the Solar News feed, filterable by topic, source, text, and age. |
 
-The in-browser optimal-orientation search is not exposed: it evaluates thousands of orientations over 8,760 hours, which is more CPU than a Worker invocation is allowed. Agents can get the same answer by proposing candidates to `compare_orientations`.
+**Bring your own NREL key.** The endpoint is public and stores nothing, and each caller spends their own [free NREL key](https://developer.nlr.gov/signup/)'s quota. Without a key, only news and latitude/longitude estimates work, on the shared `DEMO_KEY`. There are two ways to supply a key:
 
-### Authentication: bring your own NREL key
+- **Claude on the web, desktop, or mobile:** add a custom connector under **Customize > Connectors > Add > Add custom connector** with the URL above. When asked, sign in by pasting your key into the PVWatts Studio page. That OAuth flow seals the key into the token Claude holds.
+- **Claude Code and other clients:** let the client do the same OAuth sign-in, or send the key as a header:
 
-The endpoint is public and holds no secrets. Callers send their own free [NREL developer key](https://developer.nlr.gov/signup/) as the bearer token (or in `X-PVWatts-Api-Key`). The server forwards it to PVWatts and never stores or logs it, so every caller spends their own quota. There is nothing to configure on the deployment.
+  ```bash
+  claude mcp add --transport http pvwatts https://jch-pvwatts-studio.pages.dev/mcp \
+    --header "Authorization: Bearer $NREL_API_KEY"
+  ```
 
-| | With a key | Without a key |
-| --- | --- | --- |
-| `estimate_production` | Latitude/longitude or place name | Latitude/longitude only, on the shared `DEMO_KEY` (low rate limit) |
-| `search_location`, place-name lookups | Yes | No: these use the shared public geocoder |
-| `compare_orientations` | Yes | No: it sends up to 12 requests |
-| `summarize_news` | Yes | Yes |
-
-The 77-combination parametric grid is not part of the MCP server; it runs only in the web app, in the visitor's browser, on their own key. A malformed key is rejected with HTTP 401; a well-formed but invalid one comes back as the PVWatts error. Add a Cloudflare rate-limiting rule on `/mcp` if you expect heavy public use.
-
-Connect a client, for example Claude Code:
+**Deploy setting:** OAuth sign-in, which hosted Claude needs, is on only when the Pages project has an `MCP_OAUTH_SECRET` secret of at least 32 characters. Set it with:
 
 ```bash
-claude mcp add --transport http pvwatts https://jch-pvwatts-studio.pages.dev/mcp \
-  --header "Authorization: Bearer $NREL_API_KEY"
+openssl rand -base64 48 | npx wrangler pages secret put MCP_OAUTH_SECRET --project-name jch-pvwatts-studio
 ```
 
-Or call it directly:
+Then redeploy. Header keys work without it.
 
-```bash
-curl -s https://jch-pvwatts-studio.pages.dev/mcp \
-  -H 'Content-Type: application/json' -H "Authorization: Bearer $NREL_API_KEY" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"estimate_production","arguments":{"location":"Renton, WA","system_capacity_kw":8,"tilt":30,"azimuth":180}}}'
-```
+The code is in [`mcp/server.mjs`](mcp/server.mjs) (tools and JSON-RPC) and [`mcp/oauth.mjs`](mcp/oauth.mjs) (stateless OAuth), mounted by the Pages Function [`functions/_middleware.mjs`](functions/_middleware.mjs). [`static/_routes.json`](static/_routes.json) keeps static files off the Function. To develop locally:
 
-Run it locally with `npx wrangler pages dev static`, and test it with `node --test tests/test_mcp_server.mjs` (upstream calls are stubbed).
+1. Run `npx wrangler pages dev static --binding MCP_OAUTH_SECRET=<32+ chars>`.
+2. Test with `node --test tests/test_mcp_server.mjs tests/test_mcp_oauth.mjs`. Upstream calls are stubbed.
 
 ## Features
 

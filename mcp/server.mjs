@@ -9,11 +9,12 @@
  */
 
 import PVWatts from '../static/pvwatts_client.js';
+import { handleOAuthRequest, isSealedToken, keyFromAccessToken, oauthEnabled, resourceMetadataUrl, MCP_PATH } from './oauth.mjs';
 
 const { PVWattsClient, searchLocations, DATASETS } = PVWatts;
 
-export const SERVER_INFO = Object.freeze({ name: 'pvwatts-studio', version: '1.0.0' });
-export const SUPPORTED_PROTOCOLS = Object.freeze(['2025-06-18', '2025-03-26', '2024-11-05']);
+export const SERVER_INFO = Object.freeze({ name: 'pvwatts-studio', title: 'PVWatts Studio', version: '1.1.0' });
+export const SUPPORTED_PROTOCOLS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const MAX_ORIENTATIONS = 12;
 const USER_AGENT = 'pvwatts-studio-mcp (+https://jch-pvwatts-studio.pages.dev)';
 
@@ -76,7 +77,7 @@ export const TOOLS = Object.freeze([
   {
     name: 'search_location',
     title: 'Search locations',
-    description: 'Geocode a place, address, or postal code into up to five latitude/longitude candidates. Requires an NREL API key (bearer token).',
+    description: 'Geocode a place, address, or postal code into up to five latitude/longitude candidates. Requires signing in with an NREL API key.',
     inputSchema: {
       type: 'object',
       properties: { query: { type: 'string', minLength: 2, maxLength: 200 } },
@@ -107,7 +108,7 @@ export const TOOLS = Object.freeze([
     title: 'Compare orientations',
     description:
       `Run PVWatts once per candidate tilt/azimuth pair (up to ${MAX_ORIENTATIONS}, one API request each) ` +
-      'and rank them by annual AC energy. Shares all other system parameters. Requires an NREL API key (bearer token).',
+      'and rank them by annual AC energy. Shares all other system parameters. Requires signing in with an NREL API key.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,7 +147,20 @@ class ToolError extends Error {}
 
 const KEY_REQUIRED =
   'This needs your own NREL API key (free at https://developer.nlr.gov/signup/). ' +
-  'Send it as the bearer token: Authorization: Bearer <key>.';
+  'Sign in to the connector with it, or send it as the bearer token: Authorization: Bearer <key>.';
+
+/** Whether a tools/call can only run with the caller's own key. */
+export function callNeedsKey(message) {
+  if (!message || typeof message !== 'object' || message.method !== 'tools/call') return false;
+  const name = message.params?.name;
+  const args = message.params?.arguments || {};
+  if (name === 'search_location' || name === 'compare_orientations') return true;
+  if (name === 'estimate_production') {
+    const hasCoordinates = args.latitude !== undefined && args.latitude !== null && args.longitude !== undefined && args.longitude !== null;
+    return !hasCoordinates && typeof args.location === 'string' && args.location.trim() !== '';
+  }
+  return false;
+}
 
 function requireKey(context, what) {
   if (!context.authenticated) throw new ToolError(`${what} ${KEY_REQUIRED}`);
@@ -440,6 +454,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, X-PVWatts-Api-Key, Mcp-Protocol-Version, Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'WWW-Authenticate',
   'Access-Control-Max-Age': '86400'
 };
 
@@ -455,15 +470,29 @@ function json(body, status = 200, extra = {}) {
 const API_KEY_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 
 /**
- * The caller's NREL key, from `Authorization: Bearer <key>` or
- * `X-PVWatts-Api-Key`. Returns null when there is none (or the shared
- * DEMO_KEY), and false when a key was sent but is malformed.
+ * The caller's NREL key, from `Authorization: Bearer <key or access token>` or
+ * `X-PVWatts-Api-Key`. Returns { key: null } when there is none (or the shared
+ * DEMO_KEY), and { problem } when a key or token was sent but is unusable.
  */
-function callerKey(request) {
+async function callerKey(request, env, now) {
   const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.get('Authorization') || '');
   const key = (bearer ? bearer[1] : request.headers.get('X-PVWatts-Api-Key') || '').trim();
-  if (!key || key === 'DEMO_KEY') return null;
-  return API_KEY_PATTERN.test(key) ? key : false;
+  if (!key || key === 'DEMO_KEY') return { key: null };
+  if (bearer && isSealedToken(key)) {
+    // An access token from the OAuth sign-in carries the key sealed inside it.
+    const sealedKey = await keyFromAccessToken(env, key, now());
+    return sealedKey ? { key: sealedKey } : { problem: 'The access token is invalid or has expired.' };
+  }
+  return API_KEY_PATTERN.test(key) ? { key } : { problem: 'The API key is malformed. Send your NREL key as the bearer token.' };
+}
+
+/** 401 with the challenge MCP clients use to discover the OAuth sign-in. */
+function unauthorized(request, env, message, { error = 'invalid_token' } = {}) {
+  const origin = new URL(request.url).origin;
+  const challenge = oauthEnabled(env)
+    ? `Bearer error="${error}", error_description="${message.replace(/"/g, "'")}", resource_metadata="${resourceMetadataUrl(origin)}", scope="pvwatts"`
+    : 'Bearer';
+  return json(rpcError(null, -32001, message), 401, { 'WWW-Authenticate': challenge });
 }
 
 /**
@@ -476,14 +505,14 @@ const sharedClient = new PVWattsClient();
 
 export async function handleRequest(request, env = {}, { fetchImpl = fetch, client = sharedClient, now = Date.now } = {}) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
+  // No server-to-client stream: GET is 405, as Streamable HTTP allows.
   if (request.method !== 'POST') {
     return json(rpcError(null, -32000, 'This server answers POST requests only.'), 405, { Allow: 'POST, OPTIONS' });
   }
 
-  const apiKey = callerKey(request);
-  if (apiKey === false) {
-    return json(rpcError(null, -32001, 'The API key is malformed. Send your NREL key as the bearer token.'), 401, { 'WWW-Authenticate': 'Bearer' });
-  }
+  const caller = await callerKey(request, env, now);
+  if (caller.problem) return unauthorized(request, env, caller.problem);
+  const apiKey = caller.key;
 
   let body;
   try {
@@ -498,6 +527,13 @@ export async function handleRequest(request, env = {}, { fetchImpl = fetch, clie
   const loadNews = () => (env.ASSETS ? env.ASSETS.fetch(newsRequest) : fetchImpl(newsRequest.url));
   const context = { fetchImpl, client, now, loadNews, apiKey, authenticated: apiKey !== null };
 
+  // Lazy sign-in: connecting, listing tools, and keyless calls work without
+  // auth. A call that needs a key gets a 401 *before* any tool runs, because a
+  // tool error inside a 200 would never prompt the client to sign in.
+  if (apiKey === null && oauthEnabled(env) && (Array.isArray(body) ? body : [body]).some(callNeedsKey)) {
+    return unauthorized(request, env, 'Sign in with your NREL API key to use this tool.');
+  }
+
   if (Array.isArray(body)) {
     if (!body.length) return json(rpcError(null, -32600, 'Invalid request'), 400);
     const replies = (await Promise.all(body.map(message => handleMessage(message, context)))).filter(Boolean);
@@ -505,4 +541,16 @@ export async function handleRequest(request, env = {}, { fetchImpl = fetch, clie
   }
   const reply = await handleMessage(body, context);
   return reply ? json(reply) : new Response(null, { status: 202, headers: CORS_HEADERS });
+}
+
+/**
+ * Route one request for the Pages Function: the OAuth and discovery paths,
+ * then the MCP endpoint. Returns null for anything else (the static site).
+ */
+export async function route(request, env = {}, deps = {}) {
+  const oauth = await handleOAuthRequest(request, env, deps);
+  if (oauth) return oauth;
+  const path = new URL(request.url).pathname.replace(/\/+$/, '');
+  if (path === MCP_PATH) return handleRequest(request, env, deps);
+  return null;
 }

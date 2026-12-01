@@ -75,7 +75,7 @@ test('initialize negotiates the protocol version and advertises tools', async ()
   assert.equal(body.result.protocolVersion, '2025-03-26');
   assert.ok(body.result.capabilities.tools);
   const fallback = await rpc('initialize', { protocolVersion: '1999-01-01' });
-  assert.equal(fallback.body.result.protocolVersion, '2025-06-18');
+  assert.equal(fallback.body.result.protocolVersion, '2025-11-25');
 });
 
 test('tools/list exposes every tool with an object input schema', async () => {

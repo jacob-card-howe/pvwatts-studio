@@ -13,6 +13,7 @@
  *     news view shows that copy's rebuild time);
  *   - version-pinned jsDelivr files (Chart.js, pdf.js) are cache-first, since a
  *     pinned URL never changes;
+ *   - /mcp, /oauth/ and /.well-known/ (the Pages Function) are never handled;
  *   - every other request goes straight to the network.
  *
  * The deploy workflow replaces BUILD_ID with the commit SHA, so each deploy
@@ -48,6 +49,9 @@ const APP_SHELL = [
 // Needed to draw any result, so it is fetched up front rather than on first use.
 const PRECACHED_CDN = ['https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'];
 
+// Served by the Pages Function, never from the cache (see static/_routes.json).
+const SERVER_ROUTES = /^\/(?:mcp(?:\/|$)|oauth\/|\.well-known\/)/;
+
 // Only immutable, version-pinned package URLs (name@1.2.3) are cached.
 const PINNED_CDN = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(?:@[^/]+\/)?[^/@]+@\d+\.\d+\.\d+\//;
 
@@ -82,6 +86,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
 
   if (url.origin === self.location.origin) {
+    // The MCP endpoint and its OAuth sign-in pages are dynamic and per-request.
+    if (SERVER_ROUTES.test(url.pathname)) return;
     if (url.pathname.endsWith('/news.json')) {
       event.respondWith(networkFirst(request, SHELL_CACHE));
     } else if (IS_STAMPED) {
